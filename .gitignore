@@ -13,7 +13,9 @@ __pycache__/
 *.db
 *.db-shm
 *.db-wal
-*.sqlite3
+*.sqlite*
+bundle*.json
+veriguild-evidence-*.json
 
 # Node / Frontend
 node_modules/

@@ -45,6 +45,7 @@ class Agent(Base):
     pinned_manifest_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
     pinned_manifest_hash: Mapped[str] = mapped_column(CHAR(64), nullable=False, default="")
     live_manifest_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    external_url: Mapped[str | None] = mapped_column(String(256), nullable=True, default=None)
     reputation_score: Mapped[float] = mapped_column(Float, nullable=False, default=50.0)
     trust_wins: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
     trust_trials: Mapped[int] = mapped_column(Integer, nullable=False, default=0)

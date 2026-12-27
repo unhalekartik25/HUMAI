@@ -2,9 +2,14 @@
 
 import hashlib
 import json
+import secrets
 from typing import Any
+from urllib.parse import urlparse
 
+import httpx
 from fastapi import HTTPException, status
+from nacl.exceptions import BadSignatureError
+from nacl.signing import VerifyKey
 from sqlalchemy.orm import Session
 
 from app.models import Agent
@@ -67,6 +72,95 @@ def diff_manifests(pinned: dict[str, Any], live: dict[str, Any]) -> list[str]:
     keys = sorted(set(pinned.keys()) | set(live.keys()))
     changed = [k for k in keys if pinned.get(k) != live.get(k)]
     return changed
+
+
+def detailed_manifest_diff(pinned: dict[str, Any], live: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """Return structured field-by-field before/after diff for mutated Agent Card fields."""
+    return {
+        key: {"pinned": pinned.get(key), "live": live.get(key)}
+        for key in diff_manifests(pinned, live)
+    }
+
+
+def validate_external_agent_url(raw_url: str) -> str:
+    """Enforce loopback-only SSRF allowlist (http://127.0.0.1:<port> or http://localhost:<port>)."""
+    parsed = urlparse(raw_url.strip())
+    if parsed.scheme != "http":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="SSRF_BLOCKED: External agent URL must use http:// on loopback.",
+        )
+    if parsed.username or parsed.password or parsed.query or parsed.fragment:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="SSRF_BLOCKED: Credentials, query strings, and fragments are forbidden in external URLs.",
+        )
+    host = (parsed.hostname or "").lower()
+    if host not in {"127.0.0.1", "localhost"}:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"SSRF_BLOCKED: Host '{host or 'unknown'}' rejected; only 127.0.0.1 and localhost are allowed.",
+        )
+    if parsed.port is None or not (1 <= parsed.port <= 65535):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="SSRF_BLOCKED: Explicit loopback port (1-65535) is required.",
+        )
+    if parsed.path not in {"", "/"}:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="SSRF_BLOCKED: Base URL must not include arbitrary subpaths.",
+        )
+    return f"http://{host}:{parsed.port}"
+
+
+def fetch_external_json(
+    url: str,
+    *,
+    method: str = "GET",
+    json_body: dict[str, Any] | None = None,
+    http_client: httpx.Client | None = None,
+) -> dict[str, Any]:
+    """Fetch JSON over loopback HTTP with strict 3s timeout & crisp offline error."""
+    offline_detail = "External agent offline — start with: uvicorn external_agent_server:app --port 8001"
+    try:
+        if http_client is not None:
+            resp = http_client.request(method, url, json=json_body)
+        else:
+            with httpx.Client(timeout=3.0) as client:
+                resp = client.request(method, url, json=json_body)
+        resp.raise_for_status()
+        data = resp.json()
+        if not isinstance(data, dict):
+            raise ValueError("Expected JSON object")
+        return data
+    except (httpx.RequestError, httpx.HTTPStatusError, ValueError) as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=offline_detail) from exc
+
+
+def verify_external_cross_process_signature(
+    *,
+    base_url: str,
+    expected_public_key_hex: str,
+    expected_agent_id: str,
+    http_client: httpx.Client | None = None,
+) -> bool:
+    """Challenge the external process's /sign-probe endpoint and verify Ed25519 signature."""
+    challenge = secrets.token_hex(16)
+    probe = fetch_external_json(
+        f"{base_url}/sign-probe",
+        method="POST",
+        json_body={"challenge": challenge},
+        http_client=http_client,
+    )
+    msg = f"PROBE|{expected_agent_id}|{probe.get('challenge', '')}".encode()
+    try:
+        VerifyKey(bytes.fromhex(expected_public_key_hex)).verify(
+            msg, bytes.fromhex(str(probe.get("signature_hex", "")))
+        )
+        return True
+    except (BadSignatureError, ValueError):
+        return False
 
 
 def check_manifest_pin_non_raising(

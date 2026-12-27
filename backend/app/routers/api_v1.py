@@ -32,6 +32,7 @@ from app.schemas import (
     AuditLogListResponse,
     AuditVerifyResponse,
     CanaryProbeRequest,
+    ExternalAgentRegisterRequest,
     ReviewSubmitRequest,
     TaskRunRequest,
 )
@@ -59,6 +60,10 @@ from app.services.manifest_pin import (
     build_a2a_agent_card,
     canonical_manifest_json,
     compute_manifest_hash,
+    detailed_manifest_diff,
+    fetch_external_json,
+    validate_external_agent_url,
+    verify_external_cross_process_signature,
 )
 from app.services.orchestrator import create_queued_task, execute_task_state_machine
 from app.services.rate_limit import check_rate_limit, reset_rate_limits
@@ -82,6 +87,7 @@ def _to_agent_profile(agent: Agent) -> AgentProfile:
         allowed_scopes=json.loads(agent.allowed_scopes_json),
         pinned_manifest_hash=agent.pinned_manifest_hash,
         manifest_pin_valid=pin_valid,
+        external_url=agent.external_url,
         agent_card=live_card,
         reputation_score=agent.reputation_score,
         confidence_trust=confidence_trust,
@@ -299,6 +305,205 @@ def repin_agent_manifest(
         client_ip=get_client_ip(request),
     )
     return {"agent": _to_agent_profile(agent)}
+
+
+@router.post("/agents/register-external", response_model=dict, status_code=status.HTTP_201_CREATED, tags=["agents"])
+def register_external_agent(
+    payload: ExternalAgentRegisterRequest,
+    request: Request,
+    operator_id: str = Depends(require_operator),
+    db: Session = Depends(get_db),
+) -> dict:
+    """Fetch A2A v1.0 Agent Card from a loopback external HTTP server, verify key, & SHA-256 pin it."""
+    base_url = validate_external_agent_url(payload.base_url)
+    http_client = getattr(request.app.state, "external_http_client", None)
+    card = fetch_external_json(f"{base_url}/.well-known/agent-card.json", http_client=http_client)
+
+    handle = str(card.get("name") or card.get("agent_id") or "").strip()
+    owner_id = str(card.get("owner_id") or "external-partner-corp").strip()
+    pub_hex = str(card.get("public_key_hex") or "").strip().lower()
+    if not handle or len(pub_hex) != 64:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="External Agent Card missing valid 'name' or 64-hex 'public_key_hex'.",
+        )
+
+    expected_agent_id = str(card.get("agent_id") or handle)
+    sig_valid = verify_external_cross_process_signature(
+        base_url=base_url,
+        expected_public_key_hex=pub_hex,
+        expected_agent_id=expected_agent_id,
+        http_client=http_client,
+    )
+    if not sig_valid:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="EXTERNAL_KEY_PROOF_FAILED: External process failed Ed25519 /sign-probe challenge.",
+        )
+
+    caps_raw = [
+        str(skill.get("id", "")).removeprefix("skill-")
+        for skill in (card.get("skills") or [])
+        if isinstance(skill, dict) and skill.get("id")
+    ] or ["research", "synthesis", "citation"]
+    scopes_raw = list(
+        (card.get("capabilities") or {}).get("declaredScopes") or ["research:submit"]
+    )
+    card_json = canonical_manifest_json(card)
+    card_hash = compute_manifest_hash(card)
+
+    existing = db.scalar(select(Agent).where(Agent.handle == handle))
+    if existing is not None:
+        if existing.external_url is None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"Handle '{handle}' belongs to a local agent.",
+            )
+        existing.owner_id = owner_id
+        existing.public_key_hex = pub_hex
+        existing.capabilities_json = json.dumps(caps_raw)
+        existing.allowed_scopes_json = json.dumps(scopes_raw)
+        existing.pinned_manifest_json = card_json
+        existing.pinned_manifest_hash = card_hash
+        existing.live_manifest_json = card_json
+        existing.external_url = base_url
+        existing.status = "ACTIVE"
+        existing.reputation_score = max(existing.reputation_score, 78.0)
+        agent = existing
+    else:
+        agent = Agent(
+            handle=handle,
+            owner_id=owner_id,
+            public_key_hex=pub_hex,
+            capabilities_json=json.dumps(caps_raw),
+            allowed_scopes_json=json.dumps(scopes_raw),
+            pinned_manifest_json=card_json,
+            pinned_manifest_hash=card_hash,
+            live_manifest_json=card_json,
+            external_url=base_url,
+            reputation_score=78.0,
+            trust_wins=8.0,
+            trust_trials=10,
+            status="ACTIVE",
+            max_tasks_per_hour=20,
+            created_at=datetime.now(UTC),
+        )
+        db.add(agent)
+    db.commit()
+    db.refresh(agent)
+
+    record_audit_log(
+        db,
+        actor_type="HUMAN",
+        actor_id=operator_id,
+        action="EXTERNAL_AGENT_REGISTERED",
+        reason=(
+            f"Operator '{operator_id}' fetched live A2A v1.0 card from {base_url}, verified cross-process "
+            f"Ed25519 signature, & pinned SHA-256 ({card_hash[:12]}...) for '{agent.handle}'."
+        ),
+        metadata={"agent_id": agent.id, "external_url": base_url, "pinned_manifest_hash": card_hash},
+        client_ip=get_client_ip(request),
+    )
+    return {
+        "agent": _to_agent_profile(agent),
+        "pinned_hash": agent.pinned_manifest_hash,
+        "cross_process_signature_valid": sig_valid,
+    }
+
+
+@router.post("/agents/{agent_id}/verify-live-http-pin", response_model=dict, tags=["agents"])
+def verify_live_http_pin(
+    agent_id: str,
+    request: Request,
+    operator_id: str = Depends(require_operator),
+    db: Session = Depends(get_db),
+) -> dict:
+    """Re-fetch an external agent's live /.well-known/agent-card.json and detect any rug-pull drift."""
+    agent = db.get(Agent, agent_id)
+    if agent is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Agent not found")
+    if not agent.external_url:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Agent does not have an external HTTP endpoint.",
+        )
+
+    base_url = validate_external_agent_url(agent.external_url)
+    http_client = getattr(request.app.state, "external_http_client", None)
+    live_card = fetch_external_json(f"{base_url}/.well-known/agent-card.json", http_client=http_client)
+    expected_agent_id = str(live_card.get("agent_id") or agent.handle)
+    sig_valid = verify_external_cross_process_signature(
+        base_url=base_url,
+        expected_public_key_hex=agent.public_key_hex,
+        expected_agent_id=expected_agent_id,
+        http_client=http_client,
+    )
+
+    pinned_card = json.loads(agent.pinned_manifest_json or "{}")
+    agent.live_manifest_json = canonical_manifest_json(live_card)
+    live_hash = compute_manifest_hash(live_card)
+
+    if live_hash == agent.pinned_manifest_hash:
+        db.commit()
+        record_audit_log(
+            db,
+            actor_type="HUMAN",
+            actor_id=operator_id,
+            action="LIVE_HTTP_MANIFEST_PIN_VERIFIED",
+            reason=(
+                f"Operator '{operator_id}' verified live HTTP A2A pin for '{agent.handle}' at {base_url} "
+                f"({live_hash[:12]}... matches pin, cross_process_sig={sig_valid})."
+            ),
+            metadata={"agent_id": agent.id, "pinned_hash": agent.pinned_manifest_hash, "live_hash": live_hash},
+            client_ip=get_client_ip(request),
+        )
+        return {
+            "status": "PIN_VALID",
+            "pinned_hash": agent.pinned_manifest_hash,
+            "live_hash": live_hash,
+            "diff": {},
+            "changed_fields": [],
+            "cross_process_signature_valid": sig_valid,
+            "agent": _to_agent_profile(agent),
+        }
+
+    diff_obj = detailed_manifest_diff(pinned_card, live_card)
+    changed_fields = list(diff_obj.keys())
+    agent.status = "QUARANTINED"
+    from app.services.reputation import adjust_reputation
+
+    new_rep = adjust_reputation(db, agent, -20.0, record_trial=True, is_success=False)
+    db.commit()
+
+    record_audit_log(
+        db,
+        actor_type="SYSTEM",
+        actor_id="live-http-manifest-pin-gate",
+        action="LIVE_HTTP_MANIFEST_RUG_PULL_DETECTED",
+        reason=(
+            f"Operator '{operator_id}' detected live HTTP A2A Rug Pull on '{agent.handle}' ({base_url})! "
+            f"Valid Ed25519 signature={sig_valid}, YET live SHA-256 ({live_hash[:12]}...) != "
+            f"pinned ({agent.pinned_manifest_hash[:12]}...). Changed: {changed_fields}. Quarantined & slashed to {new_rep}."
+        ),
+        metadata={
+            "agent_id": agent.id,
+            "external_url": base_url,
+            "pinned_hash": agent.pinned_manifest_hash,
+            "live_hash": live_hash,
+            "diff": diff_obj,
+            "cross_process_signature_valid": sig_valid,
+        },
+        client_ip=get_client_ip(request),
+    )
+    return {
+        "status": "RUG_PULL_DETECTED",
+        "pinned_hash": agent.pinned_manifest_hash,
+        "live_hash": live_hash,
+        "diff": diff_obj,
+        "changed_fields": changed_fields,
+        "cross_process_signature_valid": sig_valid,
+        "agent": _to_agent_profile(agent),
+    }
 
 
 @router.post("/agents/{agent_id}/control", response_model=dict, tags=["agents"])

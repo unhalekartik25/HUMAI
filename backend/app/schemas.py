@@ -25,6 +25,7 @@ class AgentProfile(BaseModel):
     allowed_scopes: list[str]
     pinned_manifest_hash: str
     manifest_pin_valid: bool
+    external_url: str | None = None
     agent_card: dict[str, Any]
     reputation_score: float
     confidence_trust: float
@@ -82,6 +83,12 @@ class TaskRunRequest(BaseModel):
     simulate_poison_pill: bool = False
     use_demo_fallback: bool = False
     step_delay_ms: int = Field(default=0, ge=0, le=5000)
+
+
+class ExternalAgentRegisterRequest(BaseModel):
+    """Register and pin a live external A2A v1.0 agent over loopback HTTP."""
+
+    base_url: str = Field(default="http://127.0.0.1:8001", min_length=10, max_length=256)
 
 
 class CanaryProbeRequest(BaseModel):

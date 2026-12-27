@@ -11,7 +11,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
-from app.database import Base, SessionLocal, engine, get_db
+from app.database import Base, SessionLocal, engine, ensure_schema_upgrades, get_db
 from app.routers.api_v1 import router as api_router
 from app.schemas import HealthResponse
 from app.seed import seed_network
@@ -23,6 +23,7 @@ settings = get_settings()
 async def lifespan(_app: FastAPI):
     """Initialize SQLite tables and cold-start 9-agent roster on boot."""
     Base.metadata.create_all(bind=engine)
+    ensure_schema_upgrades()
     db = SessionLocal()
     try:
         seed_network(db)

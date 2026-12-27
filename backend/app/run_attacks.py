@@ -5,7 +5,7 @@ import json
 import tempfile
 from pathlib import Path
 
-from app.database import Base, SessionLocal, engine
+from app.database import Base, SessionLocal, engine, ensure_schema_upgrades
 from app.seed import seed_network
 from app.services.attacks import (
     simulate_bad_work_attack,
@@ -43,6 +43,7 @@ def _print_attack_table(results: list[dict]) -> None:
 def run_cli(*, compare_off: bool = False) -> None:
     """Reset DB cleanly, run 3-agent baseline, 6 attacks, and offline Forensic Bundle verification."""
     Base.metadata.create_all(bind=engine)
+    ensure_schema_upgrades()
     db = SessionLocal()
     try:
         seed_network(db, force_reset=True)

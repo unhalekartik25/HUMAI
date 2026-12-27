@@ -23,6 +23,7 @@ export interface AgentProfile {
   allowed_scopes: string[];
   pinned_manifest_hash: string;
   manifest_pin_valid: boolean;
+  external_url?: string | null;
   agent_card: Record<string, unknown>;
   reputation_score: number;
   confidence_trust: number;
@@ -170,6 +171,22 @@ export interface AuditVerifyResult {
   head_hash: string;
 }
 
+export interface ExternalRegisterResult {
+  agent: AgentProfile;
+  pinned_hash: string;
+  cross_process_signature_valid: boolean;
+}
+
+export interface LiveHttpPinResult {
+  status: "PIN_VALID" | "RUG_PULL_DETECTED";
+  pinned_hash: string;
+  live_hash: string;
+  diff: Record<string, { pinned: unknown; live: unknown }>;
+  changed_fields: string[];
+  cross_process_signature_valid: boolean;
+  agent: AgentProfile;
+}
+
 const DEFAULT_TIMEOUT_MS = 12_000;
 
 export class ApiError extends Error {
@@ -297,6 +314,21 @@ export const api = {
   listAgents: () => requestJson<{ agents: AgentProfile[] }>("/api/agents"),
   repinManifest: (operatorToken: string, operatorId: string, agentId: string) =>
     requestJson<{ agent: AgentProfile }>(`/api/agents/${agentId}/repin-manifest`, {
+      method: "POST",
+      headers: { "X-Operator-Token": operatorToken, "X-Operator-Id": operatorId },
+    }),
+  registerExternalAgent: (
+    operatorToken: string,
+    operatorId: string,
+    baseUrl = "http://127.0.0.1:8001",
+  ) =>
+    requestJson<ExternalRegisterResult>("/api/agents/register-external", {
+      method: "POST",
+      headers: { "X-Operator-Token": operatorToken, "X-Operator-Id": operatorId },
+      body: JSON.stringify({ base_url: baseUrl }),
+    }),
+  verifyLiveHttpPin: (operatorToken: string, operatorId: string, agentId: string) =>
+    requestJson<LiveHttpPinResult>(`/api/agents/${agentId}/verify-live-http-pin`, {
       method: "POST",
       headers: { "X-Operator-Token": operatorToken, "X-Operator-Id": operatorId },
     }),

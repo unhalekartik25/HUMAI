@@ -2,7 +2,7 @@
 
 from collections.abc import Generator
 
-from sqlalchemy import create_engine, event
+from sqlalchemy import create_engine, event, text
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
 from app.config import get_settings
@@ -32,6 +32,16 @@ SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine, futu
 
 class Base(DeclarativeBase):
     """Declarative base for all VeriGuild ORM models."""
+
+
+def ensure_schema_upgrades() -> None:
+    """Apply lightweight backward-compatible SQLite column additions if upgrading an older DB."""
+    if not settings.database_url.startswith("sqlite"):
+        return
+    with engine.begin() as conn:
+        cols = {row[1] for row in conn.execute(text("PRAGMA table_info(agents)")).fetchall()}
+        if cols and "external_url" not in cols:
+            conn.execute(text("ALTER TABLE agents ADD COLUMN external_url VARCHAR(256)"))
 
 
 def get_db() -> Generator[Session, None, None]:

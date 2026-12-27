@@ -16,6 +16,7 @@ import {
   Play,
   RefreshCw,
   RotateCcw,
+  Server,
   Shield,
   ShieldAlert,
   ShieldCheck,
@@ -34,13 +35,34 @@ import {
   type AuditLogEntry,
   type AuditVerifyResult,
   type CanaryProbeResult,
+  type LiveHttpPinResult,
   type SourcePack,
   type TaskStateResponse,
 } from "./api/client";
+import { SecurityFlowGraph } from "./components/SecurityFlowGraph";
 
 type TabId = "network" | "task" | "attacks" | "audit";
 
-const OWASP_BADGES = ["ASI01", "ASI03", "ASI04", "ASI07", "ASI08", "ASI10"] as const;
+const OWASP_SCORECARD = [
+  { code: "ASI01", label: "Goal Hijack", attacks: ["bad-work"] as AttackType[] },
+  {
+    code: "ASI03",
+    label: "Identity & Delegation",
+    attacks: ["impersonation", "scope-escalation", "sleeper-cascading-poison"] as AttackType[],
+  },
+  { code: "ASI04", label: "Supply Chain Pinning", attacks: ["manifest-rug-pull"] as AttackType[] },
+  { code: "ASI07", label: "Inter-Agent Auth", attacks: ["impersonation", "fake-reviews"] as AttackType[] },
+  {
+    code: "ASI08",
+    label: "Cascading Failures",
+    attacks: ["sleeper-cascading-poison"] as AttackType[],
+  },
+  {
+    code: "ASI10",
+    label: "Rogue & Sleeper Agents",
+    attacks: ["bad-work", "sleeper-cascading-poison"] as AttackType[],
+  },
+] as const;
 
 const TABS: ReadonlyArray<{ id: TabId; label: string; icon: typeof Bot }> = [
   { id: "network", label: "1. Agent Profiles", icon: Bot },
@@ -132,6 +154,9 @@ export default function App() {
   const [isKillingWorker, setIsKillingWorker] = useState(false);
   const [controllingAgentId, setControllingAgentId] = useState<string | null>(null);
   const [isVerifyingAudit, setIsVerifyingAudit] = useState(false);
+  const [externalBusy, setExternalBusy] = useState<"register" | "verify" | null>(null);
+  const [externalPinResult, setExternalPinResult] = useState<LiveHttpPinResult | null>(null);
+  const [externalNote, setExternalNote] = useState<string>("");
   const [bannerError, setBannerError] = useState<string>("");
   const [statusMessage, setStatusMessage] = useState<string>("");
 
@@ -381,6 +406,8 @@ export default function App() {
       setAttackResults({});
       setExpandedSubResults({});
       setCanaryResults({});
+      setExternalPinResult(null);
+      setExternalNote("");
       setVerifyResult(null);
       setRevealQuizAnswers(false);
       setShowResetConfirm(false);
@@ -579,6 +606,54 @@ export default function App() {
     }
   };
 
+  const handleRegisterExternal = async () => {
+    if (externalBusy !== null) return;
+    setBannerError("");
+    setExternalNote("");
+    setExternalBusy("register");
+    try {
+      const res = await api.registerExternalAgent(operatorToken, operatorId, "http://127.0.0.1:8001");
+      setExternalPinResult(null);
+      await refreshAll();
+      setExternalNote(
+        `Registered & SHA-256 pinned ${res.agent.handle} (sig=${res.cross_process_signature_valid ? "VERIFIED" : "INVALID"}, pin=${res.pinned_hash.slice(0, 12)}...).`,
+      );
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 503) {
+        setExternalNote(err.message);
+      } else {
+        handleApiError(err);
+      }
+    } finally {
+      setExternalBusy(null);
+    }
+  };
+
+  const handleVerifyLiveHttpPin = async (agentId: string) => {
+    if (externalBusy !== null) return;
+    setBannerError("");
+    setExternalNote("");
+    setExternalBusy("verify");
+    try {
+      const res = await api.verifyLiveHttpPin(operatorToken, operatorId, agentId);
+      setExternalPinResult(res);
+      await refreshAll();
+      setExternalNote(
+        res.status === "PIN_VALID"
+          ? `Live HTTP Pin VALID (${res.live_hash.slice(0, 12)}... matches pin).`
+          : `RUG_PULL_DETECTED on ${res.agent.handle}! Changed fields: ${res.changed_fields.join(", ")}.`,
+      );
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 503) {
+        setExternalNote(err.message);
+      } else {
+        handleApiError(err);
+      }
+    } finally {
+      setExternalBusy(null);
+    }
+  };
+
   const handleTabKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>, idx: number) => {
     let nextIdx: number | null = null;
     if (e.key === "ArrowRight") nextIdx = (idx + 1) % TABS.length;
@@ -604,6 +679,23 @@ export default function App() {
   const anchorAgentsCount = agents.filter((a) => a.is_trust_anchor).length;
   const avgReputation =
     agents.length > 0 ? agents.reduce((acc, a) => acc + a.reputation_score, 0) / agents.length : 0;
+  const externalAgent = agents.find((a) => Boolean(a.external_url)) || null;
+
+  const getOwaspState = (code: (typeof OWASP_SCORECARD)[number]["code"]): "EXPOSED" | "TESTED" | "PROTECTED" => {
+    if (!defensesEnabled) return "EXPOSED";
+    const card = OWASP_SCORECARD.find((item) => item.code === code);
+    const attackTested = card?.attacks.some((atk) => attackResults[`${atk}:on`]?.blocked) ?? false;
+    if (code === "ASI04" && (attackTested || externalPinResult?.status === "RUG_PULL_DETECTED")) {
+      return "TESTED";
+    }
+    if (code === "ASI08" && (attackTested || taskState?.task.status === "POISON_PILL_ESCALATED")) {
+      return "TESTED";
+    }
+    if (code === "ASI10" && (attackTested || Object.values(canaryResults).some((c) => !c.passed))) {
+      return "TESTED";
+    }
+    return attackTested ? "TESTED" : "PROTECTED";
+  };
 
   return (
     <div className="min-h-screen bg-[#0B1120] text-[#F8FAFC] flex flex-col">
@@ -625,14 +717,27 @@ export default function App() {
               <div className="flex flex-wrap items-center gap-2">
                 <h1 className="text-base font-bold tracking-tight leading-none">VeriGuild v3</h1>
                 <div className="hidden lg:flex items-center gap-1">
-                  {OWASP_BADGES.map((code) => (
-                    <span
-                      key={code}
-                      className="text-xs font-mono px-1.5 py-0.5 rounded bg-[#1E293B] border border-[#334155] text-[#93C5FD]"
-                    >
-                      {code}
-                    </span>
-                  ))}
+                  {OWASP_SCORECARD.map(({ code, label }) => {
+                    const st = getOwaspState(code);
+                    const cls =
+                      st === "EXPOSED"
+                        ? "bg-[#DC2626]/20 border-[#EF4444]/60 text-[#FCA5A5]"
+                        : st === "TESTED"
+                          ? "bg-[#10B981]/15 border-[#10B981]/60 text-[#34D399]"
+                          : "bg-[#1E293B] border-[#334155] text-[#93C5FD]";
+                    return (
+                      <button
+                        key={code}
+                        type="button"
+                        onClick={() => setActiveTab("attacks")}
+                        title={`${code}: ${label} (${st})`}
+                        className={`text-xs font-mono px-1.5 py-0.5 rounded border transition ${cls}`}
+                      >
+                        {code}
+                        {st === "TESTED" ? " ✓" : ""}
+                      </button>
+                    );
+                  })}
                 </div>
                 {witnessPubKey && (
                   <span
@@ -853,6 +958,88 @@ export default function App() {
                   <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" /> Refresh
                 </button>
               </div>
+            </div>
+
+            {/* Live External Cross-Process A2A Agent (Port 8001) Panel */}
+            <div className="rounded-xl bg-[#111827] border border-[#334155] p-3.5 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="space-y-0.5">
+                  <div className="flex items-center gap-2 text-xs font-semibold text-white">
+                    <Server className="w-4 h-4 text-[#22D3EE]" aria-hidden="true" />
+                    Live External A2A v1.0 Agent (Port 8001)
+                    <span className="font-mono px-1.5 py-0.5 rounded bg-[#0B1120] border border-[#334155] text-[#93C5FD]">
+                      ASI04 Cross-Process
+                    </span>
+                  </div>
+                  <div className="text-xs font-mono text-[#94A3B8]">
+                    Boot: <span className="text-[#CBD5E1]">uvicorn external_agent_server:app --port 8001</span>{" "}
+                    • Rug Pull:{" "}
+                    <span className="text-[#FCA5A5]">curl -X POST http://127.0.0.1:8001/simulate-rug-pull</span>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={mutationsDisabled || externalBusy !== null}
+                    onClick={handleRegisterExternal}
+                    className="px-3 py-1.5 rounded-lg bg-[#0891B2] hover:bg-[#0E7490] text-xs font-semibold text-white disabled:opacity-40"
+                  >
+                    {externalBusy === "register" ? "Connecting..." : "Register & Pin 127.0.0.1:8001"}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={mutationsDisabled || externalBusy !== null || !externalAgent}
+                    onClick={() => externalAgent && handleVerifyLiveHttpPin(externalAgent.id)}
+                    className="px-3 py-1.5 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-xs font-semibold text-white disabled:opacity-40"
+                  >
+                    {externalBusy === "verify" ? "Fetching..." : "Verify Live HTTP Manifest Pin"}
+                  </button>
+                </div>
+              </div>
+
+              {externalNote && (
+                <div
+                  role="status"
+                  className={`text-xs font-mono px-3 py-2 rounded-lg border ${
+                    externalPinResult?.status === "RUG_PULL_DETECTED"
+                      ? "bg-[#DC2626]/20 border-[#EF4444]/60 text-[#FCA5A5]"
+                      : externalNote.includes("offline")
+                        ? "bg-[#F59E0B]/15 border-[#F59E0B]/50 text-[#FDE68A]"
+                        : "bg-[#10B981]/15 border-[#10B981]/50 text-[#34D399]"
+                  }`}
+                >
+                  {externalNote}
+                </div>
+              )}
+
+              {externalPinResult && (
+                <div className="rounded-lg bg-[#0B1120] border border-[#334155] p-3 text-xs space-y-1.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2 font-mono">
+                    <span
+                      className={
+                        externalPinResult.status === "PIN_VALID" ? "text-[#34D399]" : "text-[#FCA5A5] font-bold"
+                      }
+                    >
+                      {externalPinResult.status}
+                    </span>
+                    <span className="text-[#94A3B8]">
+                      Cross-Process Ed25519 Sig:{" "}
+                      <strong className="text-[#CBD5E1]">
+                        {externalPinResult.cross_process_signature_valid ? "VALID ✓" : "FAILED"}
+                      </strong>
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 font-mono text-[11px] text-[#CBD5E1]">
+                    <div>Pinned SHA-256: {externalPinResult.pinned_hash.slice(0, 24)}...</div>
+                    <div>Live HTTP SHA-256: {externalPinResult.live_hash.slice(0, 24)}...</div>
+                  </div>
+                  {externalPinResult.changed_fields.length > 0 && (
+                    <pre className="max-h-32 overflow-auto text-[11px] font-mono text-[#FCA5A5] bg-[#111827] p-2 rounded border border-[#EF4444]/40">
+                      {JSON.stringify(externalPinResult.diff, null, 2)}
+                    </pre>
+                  )}
+                </div>
+              )}
             </div>
 
             {loadingInitial ? (
@@ -1210,6 +1397,9 @@ export default function App() {
                       : "Launch 3-Agent Task"}
                 </button>
               </div>
+
+              {/* Live Security-Ops SVG Pipeline & Delegation Graph */}
+              <SecurityFlowGraph taskState={taskState} agents={agents} />
 
               {/* Live Async State Machine Bar */}
               {taskState && (
@@ -1605,7 +1795,7 @@ export default function App() {
           </section>
         )}
 
-        {/* TAB 3: 4-ATTACK SIMULATOR WITH DEFENSES ON/OFF */}
+        {/* TAB 3: 6-ATTACK SIMULATOR WITH OWASP 2026 SCORECARD & DEFENSES ON/OFF */}
         {activeTab === "attacks" && (
           <section
             role="tabpanel"
@@ -1614,6 +1804,47 @@ export default function App() {
             tabIndex={0}
             className="space-y-3"
           >
+            {/* Interactive OWASP Agentic Top 10 (2026) Scorecard */}
+            <div className="rounded-xl bg-[#111827] border border-[#334155] p-3.5 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-xs font-semibold uppercase tracking-wider text-[#93C5FD]">
+                  OWASP Top 10 for Agentic Applications (2026) Live Scorecard
+                </h2>
+                {externalAgent && (
+                  <button
+                    type="button"
+                    disabled={mutationsDisabled || externalBusy !== null}
+                    onClick={() => handleVerifyLiveHttpPin(externalAgent.id)}
+                    className="text-xs font-mono px-2.5 py-1 rounded bg-[#0B1120] border border-[#22D3EE]/50 text-[#22D3EE] hover:bg-[#0891B2]/20"
+                  >
+                    {externalBusy === "verify"
+                      ? "Probing Port 8001..."
+                      : `Verify Port 8001 (${externalAgent.handle})`}
+                  </button>
+                )}
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
+                {OWASP_SCORECARD.map(({ code, label }) => {
+                  const st = getOwaspState(code);
+                  const cardCls =
+                    st === "EXPOSED"
+                      ? "bg-[#DC2626]/15 border-[#EF4444]/60 text-[#FCA5A5]"
+                      : st === "TESTED"
+                        ? "bg-[#10B981]/15 border-[#10B981]/60 text-[#34D399]"
+                        : "bg-[#0B1120] border-[#334155] text-[#93C5FD]";
+                  return (
+                    <div key={code} className={`rounded-lg border p-2 text-xs space-y-0.5 ${cardCls}`}>
+                      <div className="flex items-center justify-between font-mono font-bold">
+                        <span>{code}</span>
+                        <span>{st === "EXPOSED" ? "EXPOSED" : st === "TESTED" ? "TESTED ✓" : "PROTECTED"}</span>
+                      </div>
+                      <div className="text-[11px] text-[#CBD5E1] truncate">{label}</div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
             <div className="rounded-xl bg-[#111827] border border-[#334155] p-3.5 flex flex-wrap items-center justify-between gap-3">
               <div className="flex flex-wrap items-center gap-3">
                 <button

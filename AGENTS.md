@@ -19,7 +19,8 @@ VeriGuild v3 is a Zero-Trust Runtime Security, Manifest Pinning & Forensic Contr
 - `backend/app/services/canary.py`, `gemini_adapter.py`, `orchestrator.py` — Stealth Canary (`ASI10`), nonce-sandboxed Auditor (`ASI01`), Poison-Pill Circuit Breaker (`ASI08`)
 - `backend/app/services/audit.py` & `verify_bundle.py` — Witness-signed Evidence Bundles & zero-DB offline verifier
 - `backend/app/services/attacks.py` & `run_attacks.py` — 6 runnable attacks (`Defenses ON/OFF`)
-- `frontend/src/App.tsx` — 4-tab console with OWASP badges, Delegation Tree, 6-Attack Simulator & Bundle export
+- `backend/external_agent_server.py` — Standalone cross-process A2A v1.0 agent server (`port 8001`)
+- `frontend/src/App.tsx` & `components/SecurityFlowGraph.tsx` — 4-tab console with SVG Pipeline Visualizer, OWASP 2026 Scorecard, 6-Attack Simulator & Bundle export
 
 ## Exact Commands
 - **Run Unified Server:** `cd backend && .\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000`
