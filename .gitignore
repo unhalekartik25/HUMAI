@@ -1,0 +1,21 @@
+# Environment & Secrets
+.env
+*.env.local
+backend/.agent_wallets/
+*.key.json
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.ruff_cache/
+*.db
+*.db-shm
+*.db-wal
+*.sqlite3
+
+# Node / Frontend
+node_modules/
+frontend/dist/
+frontend/.vite/
