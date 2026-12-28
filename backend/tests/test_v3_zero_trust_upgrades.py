@@ -393,7 +393,7 @@ def test_offline_evidence_bundle_valid_and_detects_1byte_tamper() -> None:
         bundle = bundle_resp.json()
         ok, checks = verify_evidence_bundle_dict(bundle)
         assert ok is True
-        assert len(checks) == 4
+        assert len(checks) == 5
 
         # Mutate 1 character in audit_trail
         tampered = json.loads(json.dumps(bundle))
@@ -406,7 +406,7 @@ def test_offline_evidence_bundle_valid_and_detects_1byte_tamper() -> None:
         db = SessionLocal()
         try:
             direct = build_evidence_bundle(db, task_id=task_id)
-            assert direct["bundle_version"] == "1.0"
+            assert "flight-recorder" in direct["bundle_version"]
         finally:
             db.close()
 

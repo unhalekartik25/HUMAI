@@ -55,12 +55,36 @@ export interface DiscoveryReceipt {
   requester_signature_hex: string;
 }
 
+export interface PolicyEnvelope {
+  invariants: {
+    strict_source_grounding: boolean;
+    forbid_external_urls: boolean;
+    forbid_pii: boolean;
+    max_reading_level: string;
+    require_citation_ids: boolean;
+  };
+  policy_envelope_hash: string;
+  sealed_by: string;
+  sealed_at: string;
+}
+
+export interface LiabilityVerdict {
+  status: "CLEAN_EXECUTION" | "FAULT_ATTRIBUTED" | "ESCALATED_NEEDS_HUMAN_TRIAGE";
+  faulty_agent_id: string | null;
+  faulty_owner_id: string | null;
+  faulty_hop: number | null;
+  violation_code: string | null;
+  violated_invariants: string[];
+  summary: string;
+}
+
 export interface DelegationTicket {
   ticket_id: string;
   task_id: string;
   parent_ticket_id: string | null;
   depth: number;
   root_intent_hash: string;
+  policy_envelope_hash?: string;
   issuer_id: string;
   assignee_id: string;
   allowed_scope: string;
@@ -87,6 +111,8 @@ export interface TaskStateResponse {
   };
   discovery_receipts: DiscoveryReceipt[];
   delegation_tickets: DelegationTicket[];
+  policy_envelope?: PolicyEnvelope | null;
+  liability_verdict?: LiabilityVerdict | null;
   failover_events: Array<{
     failed_agent: string;
     reason: string;
@@ -124,7 +150,8 @@ export type AttackType =
   | "bad-work"
   | "scope-escalation"
   | "manifest-rug-pull"
-  | "sleeper-cascading-poison";
+  | "sleeper-cascading-poison"
+  | "policy-laundering";
 
 export interface AttackResult {
   attack_type: string;
@@ -358,6 +385,7 @@ export const api = {
       auto_failover: boolean;
       simulate_rogue_worker: boolean;
       simulate_poison_pill?: boolean;
+      simulate_policy_laundering?: boolean;
       use_demo_fallback: boolean;
       step_delay_ms: number;
     },

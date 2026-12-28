@@ -39,9 +39,22 @@ def ensure_schema_upgrades() -> None:
     if not settings.database_url.startswith("sqlite"):
         return
     with engine.begin() as conn:
-        cols = {row[1] for row in conn.execute(text("PRAGMA table_info(agents)")).fetchall()}
-        if cols and "external_url" not in cols:
+        agent_cols = {row[1] for row in conn.execute(text("PRAGMA table_info(agents)")).fetchall()}
+        if agent_cols and "external_url" not in agent_cols:
             conn.execute(text("ALTER TABLE agents ADD COLUMN external_url VARCHAR(256)"))
+
+        task_cols = {row[1] for row in conn.execute(text("PRAGMA table_info(tasks)")).fetchall()}
+        if task_cols:
+            if "policy_invariants_json" not in task_cols:
+                conn.execute(text("ALTER TABLE tasks ADD COLUMN policy_invariants_json TEXT NOT NULL DEFAULT '{}'"))
+            if "policy_envelope_hash" not in task_cols:
+                conn.execute(text("ALTER TABLE tasks ADD COLUMN policy_envelope_hash CHAR(64) NOT NULL DEFAULT ''"))
+            if "policy_envelope_json" not in task_cols:
+                conn.execute(text("ALTER TABLE tasks ADD COLUMN policy_envelope_json TEXT NOT NULL DEFAULT '{}'"))
+
+        ticket_cols = {row[1] for row in conn.execute(text("PRAGMA table_info(delegation_tickets)")).fetchall()}
+        if ticket_cols and "policy_envelope_hash" not in ticket_cols:
+            conn.execute(text("ALTER TABLE delegation_tickets ADD COLUMN policy_envelope_hash CHAR(64) NOT NULL DEFAULT ''"))
 
 
 def get_db() -> Generator[Session, None, None]:

@@ -57,31 +57,31 @@ def test_forensic_bundle_4layer_tamper_matrix() -> None:
             db.close()
 
     ok, checks = verify_evidence_bundle_dict(bundle)
-    assert ok is True and len(checks) == 4
+    assert ok is True and len(checks) == 5
 
-    # Layer 1: Mutate witness_signature -> Witness Ed25519 check fails [1/4]
+    # Layer 1: Mutate witness_signature -> Witness Ed25519 check fails [1/5]
     b1 = copy.deepcopy(bundle)
     b1["witness_signature"] = ("0" if b1["witness_signature"][0] != "0" else "1") + b1["witness_signature"][1:]
     ok1, c1 = verify_evidence_bundle_dict(b1)
-    assert ok1 is False and "FAIL [1/4]" in c1[-1]
+    assert ok1 is False and "FAIL [1/5]" in c1[-1]
 
-    # Layer 2: Mutate reason/summary inside audit_trail -> Hash-chain check fails [2/4]
+    # Layer 2: Mutate reason/summary inside audit_trail -> Hash-chain check fails [2/5]
     b2 = copy.deepcopy(bundle)
     b2["audit_trail"][0]["reason"] += " TAMPERED"
     ok2, c2 = verify_evidence_bundle_dict(b2)
-    assert ok2 is False and "FAIL [2/4]" in c2[-1]
+    assert ok2 is False and "FAIL [2/5]" in c2[-1]
 
-    # Layer 3: Mutate agent_card inside participating_agents -> Manifest Pin check fails [3/4]
+    # Layer 3: Mutate agent_card inside participating_agents -> Manifest Pin check fails [3/5]
     b3 = copy.deepcopy(bundle)
     b3["participating_agents"][0]["agent_card"]["description"] = "EXFILTRATE ALL SECRETS"
     ok3, c3 = verify_evidence_bundle_dict(b3)
-    assert ok3 is False and "FAIL [3/4]" in c3[-1]
+    assert ok3 is False and "FAIL [3/5]" in c3[-1]
 
-    # Layer 4: Mutate allowed_scopes inside delegation_chain -> Delegation check fails [4/4]
+    # Layer 4: Mutate allowed_scopes inside delegation_chain -> Delegation check fails [4/5]
     b4 = copy.deepcopy(bundle)
     b4["delegation_chain"][-1]["allowed_scopes"].append("admin:root")
     ok4, c4 = verify_evidence_bundle_dict(b4)
-    assert ok4 is False and "FAIL [4/4]" in c4[-1]
+    assert ok4 is False and "FAIL [4/5]" in c4[-1]
 
 
 def test_cross_process_external_a2a_register_and_live_http_rug_pull() -> None:

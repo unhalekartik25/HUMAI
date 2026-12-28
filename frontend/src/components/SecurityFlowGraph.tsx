@@ -1,6 +1,6 @@
 import type { AgentProfile, TaskStateResponse } from "../api/client";
 
-type NodeVisualState = "idle" | "active" | "verified" | "blocked" | "recovering" | "locked";
+type NodeVisualState = "idle" | "active" | "verified" | "blocked" | "recovering" | "locked" | "shield";
 
 interface Props {
   taskState: TaskStateResponse | null;
@@ -12,46 +12,53 @@ const STATE_STYLE: Record<
   { fill: string; stroke: string; label: string; text: string; badgeBg: string }
 > = {
   idle: {
-    fill: "#0F172A",
-    stroke: "#334155",
+    fill: "#20201E",
+    stroke: "#32322F",
     label: "READY",
-    text: "#94A3B8",
-    badgeBg: "#1E293B",
+    text: "#9E9D96",
+    badgeBg: "#282825",
   },
   active: {
-    fill: "#172554",
-    stroke: "#F59E0B",
+    fill: "#20201E",
+    stroke: "#D97757",
     label: "IN FLIGHT",
-    text: "#FDE68A",
-    badgeBg: "#78350F",
+    text: "#E8B09A",
+    badgeBg: "#3E281F",
   },
   verified: {
-    fill: "#052E16",
-    stroke: "#10B981",
+    fill: "#20201E",
+    stroke: "#7EB396",
     label: "VERIFIED ✓",
-    text: "#6EE7B7",
-    badgeBg: "#064E3B",
+    text: "#B8D0C6",
+    badgeBg: "#1E362D",
   },
   blocked: {
-    fill: "#450A0A",
-    stroke: "#EF4444",
+    fill: "#20201E",
+    stroke: "#E3746B",
     label: "BLOCKED",
-    text: "#FCA5A5",
-    badgeBg: "#7F1D1D",
+    text: "#F0ABA5",
+    badgeBg: "#3D2220",
   },
   recovering: {
-    fill: "#083344",
-    stroke: "#06B6D4",
+    fill: "#20201E",
+    stroke: "#7CA3BE",
     label: "FAILOVER ✓",
-    text: "#67E8F9",
-    badgeBg: "#164E63",
+    text: "#C5D2DA",
+    badgeBg: "#23333D",
   },
   locked: {
-    fill: "#1E1B18",
-    stroke: "#7F1D1D",
+    fill: "#20201E",
+    stroke: "#E3746B",
     label: "REVOKED",
-    text: "#FDA4AF",
-    badgeBg: "#450A0A",
+    text: "#E3746B",
+    badgeBg: "#331D1B",
+  },
+  shield: {
+    fill: "#20201E",
+    stroke: "#E5B869",
+    label: "BREAKER",
+    text: "#E5B869",
+    badgeBg: "#3A301D",
   },
 };
 
@@ -61,6 +68,9 @@ export function SecurityFlowGraph({ taskState, agents }: Props) {
   const failovers = taskState?.failover_events || [];
   const hasFailover = failovers.length > 0;
   const isPoisonPill = status === "POISON_PILL_ESCALATED";
+  const isPolicyLaundering =
+    taskState?.task.quality_verdict === "POLICY_LAUNDERING_DETECTED" ||
+    taskState?.liability_verdict?.violation_code === "POLICY_LAUNDERING_DETECTED";
 
   const planner = agents.find((a) => a.handle === "planner-alpha");
   const ancestorRevoked =
@@ -88,7 +98,9 @@ export function SecurityFlowGraph({ taskState, agents }: Props) {
   const operatorState: NodeVisualState = status === "IDLE" ? "idle" : "verified";
 
   let plannerState: NodeVisualState = "idle";
-  if (ancestorRevoked && status !== "IDLE") {
+  if (isPolicyLaundering) {
+    plannerState = "blocked";
+  } else if (ancestorRevoked && status !== "IDLE") {
     plannerState = planner?.status === "REVOKED" ? "blocked" : "verified";
   } else if (status === "PLANNING" || status === "DISCOVERING") {
     plannerState = "active";
@@ -97,9 +109,9 @@ export function SecurityFlowGraph({ taskState, agents }: Props) {
   }
 
   let primaryState: NodeVisualState = "idle";
-  if (hasFailover || isPoisonPill || status === "FAILED") {
+  if (hasFailover || isPoisonPill || (status === "FAILED" && !isPolicyLaundering)) {
     primaryState = "blocked";
-  } else if (ancestorRevoked && status !== "IDLE") {
+  } else if ((ancestorRevoked || isPolicyLaundering) && status !== "IDLE") {
     primaryState = "locked";
   } else if (status === "RESEARCHING") {
     primaryState = "active";
@@ -109,16 +121,20 @@ export function SecurityFlowGraph({ taskState, agents }: Props) {
 
   let backupState: NodeVisualState = "idle";
   if (isPoisonPill) {
-    backupState = backupAgent?.status === "ACTIVE" || backupAgent?.status === "PROBATION" ? "verified" : "idle";
+    backupState =
+      backupAgent?.status === "ACTIVE" || backupAgent?.status === "PROBATION" ? "verified" : "idle";
   } else if (hasFailover) {
-    backupState = status === "RESEARCHING" || status === "FAILOVER_RECOVERY" ? "active" : "recovering";
+    backupState =
+      status === "RESEARCHING" || status === "FAILOVER_RECOVERY" ? "active" : "recovering";
   }
 
   let auditorState: NodeVisualState = "idle";
   if (ancestorRevoked && status !== "IDLE") {
     auditorState = "locked";
-  } else if (isPoisonPill || (status === "COMMITTED" && taskState?.audit?.prompt_injection_detected)) {
-    auditorState = isPoisonPill ? "blocked" : "verified";
+  } else if (isPoisonPill) {
+    auditorState = "shield";
+  } else if (status === "COMMITTED" && taskState?.audit?.prompt_injection_detected) {
+    auditorState = "verified";
   } else if (status === "AUDITING") {
     auditorState = "active";
   } else if (status === "COMMITTED") {
@@ -128,11 +144,15 @@ export function SecurityFlowGraph({ taskState, agents }: Props) {
   let witnessState: NodeVisualState = "idle";
   if (status === "COMMITTED") {
     witnessState = "verified";
-  } else if (isPoisonPill || status === "ABORTED_BY_HUMAN" || status === "FAILED") {
+  } else if (isPoisonPill) {
+    witnessState = "shield";
+  } else if (status === "ABORTED_BY_HUMAN" || status === "FAILED") {
     witnessState = "recovering";
   }
 
-  const hop0Scope = hop0 ? (hop0.allowed_scopes || [hop0.allowed_scope]).join(",") : "plan,research,audit";
+  const hop0Scope = hop0
+    ? (hop0.allowed_scopes || [hop0.allowed_scope]).join(",")
+    : "plan,research,audit";
   const hop1ResScope = hop1Researcher
     ? (hop1Researcher.allowed_scopes || [hop1Researcher.allowed_scope]).join(",")
     : "research:submit";
@@ -157,7 +177,11 @@ export function SecurityFlowGraph({ taskState, agents }: Props) {
       title: "planner-alpha",
       sub: "Hop-0 Orchestrator",
       state: plannerState,
-      reason: planner?.status === "REVOKED" ? "REVOKED" : undefined,
+      reason: isPolicyLaundering
+        ? "LAUNDERED"
+        : planner?.status === "REVOKED"
+          ? "REVOKED"
+          : undefined,
     },
     {
       id: "res",
@@ -167,7 +191,7 @@ export function SecurityFlowGraph({ taskState, agents }: Props) {
       sub: "Primary Worker",
       state: primaryState,
       reason: hasFailover
-        ? failovers[0].reason.slice(0, 18)
+        ? failovers[0].reason.slice(0, 17)
         : isPoisonPill
           ? "POISON PILL"
           : undefined,
@@ -179,14 +203,14 @@ export function SecurityFlowGraph({ taskState, agents }: Props) {
       title: "auditor-gamma",
       sub: "2-Stage Sandbox",
       state: auditorState,
-      reason: isPoisonPill ? "BREAKER TRIPPED" : undefined,
+      reason: isPoisonPill ? "BREAKER SHIELD" : undefined,
     },
     {
       id: "wit",
       x: 736,
       y: 28,
       title: "Witness Notary",
-      sub: "Ed25519 Bundle",
+      sub: "Flight Recorder",
       state: witnessState,
       reason: status === "COMMITTED" ? "CHECKPOINTED" : undefined,
     },
@@ -195,27 +219,30 @@ export function SecurityFlowGraph({ taskState, agents }: Props) {
   const backupStyle = STATE_STYLE[backupState];
 
   return (
-    <div className="rounded-xl bg-[#0B1120] border border-[#334155] p-3 space-y-2">
+    <div className="rounded-2xl bg-[#161614] border border-[#2A2A27] p-4 space-y-2.5">
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-        <div className="flex items-center gap-2">
-          <span className="font-semibold text-[#CBD5E1]">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="font-serif text-sm font-medium text-[#F5F4EF]">
             Live Security-Ops Pipeline &amp; Attenuation Flow
           </span>
           {taskState?.task.root_intent_hash && (
-            <span className="font-mono px-1.5 py-0.5 rounded bg-[#1E293B] border border-[#334155] text-[#22D3EE]">
+            <span className="font-mono px-2 py-0.5 rounded-full bg-[#20201E] border border-[#30302D] text-[#C5D2DA]">
               Intent:{taskState.task.root_intent_hash.slice(0, 10)}...
             </span>
           )}
         </div>
-        <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] text-[#94A3B8]">
-          {hasFailover && <span className="text-[#67E8F9]">SELF-HEALING FAILOVER ACTIVE</span>}
+        <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] text-[#9E9D96]">
+          {hasFailover && <span className="text-[#7CA3BE]">SELF-HEALING FAILOVER ACTIVE</span>}
           {isPoisonPill && (
-            <span className="text-[#FBBF24] font-semibold">
+            <span className="text-[#E5B869] font-semibold">
               CIRCUIT BREAKER: Backup {backupHandle} PROTECTED
             </span>
           )}
           {ancestorRevoked && status !== "IDLE" && (
-            <span className="text-[#FCA5A5] font-semibold">CASCADING KILL: ANCESTOR_REVOKED</span>
+            <span className="text-[#E3746B] font-semibold">CASCADING KILL: ANCESTOR_REVOKED</span>
+          )}
+          {isPolicyLaundering && (
+            <span className="text-[#E3746B] font-semibold">POLICY LAUNDERING BLOCKED</span>
           )}
         </div>
       </div>
@@ -225,23 +252,30 @@ export function SecurityFlowGraph({ taskState, agents }: Props) {
           viewBox="0 0 905 205"
           role="img"
           aria-label="Live VeriGuild delegation, failover, and security pipeline graph"
-          className="w-full min-w-[720px] h-auto"
+          className="w-full min-w-[700px] h-auto"
         >
           <defs>
-            <marker id="arrow-slate" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
-              <polygon points="0 0, 8 3, 0 6" fill="#64748B" />
+            <marker id="arrow-muted" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+              <polygon points="0 0, 8 3, 0 6" fill="#73726C" />
             </marker>
-            <marker id="arrow-cyan" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
-              <polygon points="0 0, 8 3, 0 6" fill="#22D3EE" />
+            <marker id="arrow-steel" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+              <polygon points="0 0, 8 3, 0 6" fill="#7CA3BE" />
             </marker>
-            <marker id="arrow-red" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
-              <polygon points="0 0, 8 3, 0 6" fill="#EF4444" />
+            <marker id="arrow-crimson" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+              <polygon points="0 0, 8 3, 0 6" fill="#E3746B" />
             </marker>
           </defs>
 
-          {/* Main Hop Edges */}
-          <line x1="164" y1="62" x2="194" y2="62" stroke="#64748B" strokeWidth="2" markerEnd="url(#arrow-slate)" />
-          <text x="179" y="20" textAnchor="middle" fill="#93C5FD" fontSize="9" fontFamily="monospace">
+          <line
+            x1="164"
+            y1="62"
+            x2="194"
+            y2="62"
+            stroke="#595853"
+            strokeWidth="1.75"
+            markerEnd="url(#arrow-muted)"
+          />
+          <text x="179" y="20" textAnchor="middle" fill="#9E9D96" fontSize="8.5" fontFamily="monospace">
             {hop0Scope.slice(0, 18)}
           </text>
 
@@ -250,33 +284,59 @@ export function SecurityFlowGraph({ taskState, agents }: Props) {
             y1="62"
             x2="374"
             y2="62"
-            stroke={ancestorRevoked && status !== "IDLE" ? "#EF4444" : "#64748B"}
-            strokeWidth="2"
-            strokeDasharray={ancestorRevoked && status !== "IDLE" ? "4 3" : undefined}
-            markerEnd={ancestorRevoked && status !== "IDLE" ? "url(#arrow-red)" : "url(#arrow-slate)"}
+            stroke={(ancestorRevoked || isPolicyLaundering) && status !== "IDLE" ? "#E3746B" : "#595853"}
+            strokeWidth="1.75"
+            strokeDasharray={(ancestorRevoked || isPolicyLaundering) && status !== "IDLE" ? "4 3" : undefined}
+            markerEnd={
+              (ancestorRevoked || isPolicyLaundering) && status !== "IDLE"
+                ? "url(#arrow-crimson)"
+                : "url(#arrow-muted)"
+            }
           />
-          <text x="359" y="20" textAnchor="middle" fill="#67E8F9" fontSize="9" fontFamily="monospace">
-            {hop1ResScope}
+          <text
+            x="359"
+            y={isPolicyLaundering ? 12 : 20}
+            textAnchor="middle"
+            fill={isPolicyLaundering ? "#E3746B" : "#C5D2DA"}
+            fontSize="8.5"
+            fontFamily="monospace"
+          >
+            {isPolicyLaundering ? "POLICY BLOCKED" : hop1ResScope}
           </text>
 
-          <line x1="524" y1="62" x2="554" y2="62" stroke="#64748B" strokeWidth="2" markerEnd="url(#arrow-slate)" />
-          <text x="539" y="20" textAnchor="middle" fill="#67E8F9" fontSize="9" fontFamily="monospace">
+          <line
+            x1="524"
+            y1="62"
+            x2="554"
+            y2="62"
+            stroke="#595853"
+            strokeWidth="1.75"
+            markerEnd="url(#arrow-muted)"
+          />
+          <text x="539" y="20" textAnchor="middle" fill="#C5D2DA" fontSize="8.5" fontFamily="monospace">
             {hop1AudScope}
           </text>
 
-          <line x1="704" y1="62" x2="734" y2="62" stroke="#64748B" strokeWidth="2" markerEnd="url(#arrow-slate)" />
-          <text x="719" y="20" textAnchor="middle" fill="#A7F3D0" fontSize="9" fontFamily="monospace">
-            sign
+          <line
+            x1="704"
+            y1="62"
+            x2="734"
+            y2="62"
+            stroke="#595853"
+            strokeWidth="1.75"
+            markerEnd="url(#arrow-muted)"
+          />
+          <text x="719" y="20" textAnchor="middle" fill="#B8D0C6" fontSize="8.5" fontFamily="monospace">
+            seal
           </text>
 
-          {/* Failover Branch Arcs */}
           <path
             d="M 270 96 C 270 158, 325 162, 374 162"
             fill="none"
-            stroke={hasFailover ? "#22D3EE" : "#334155"}
-            strokeWidth={hasFailover ? "2.5" : "1.5"}
+            stroke={hasFailover ? "#7CA3BE" : "#32322F"}
+            strokeWidth={hasFailover ? "2.25" : "1.5"}
             strokeDasharray="5 4"
-            markerEnd={hasFailover ? "url(#arrow-cyan)" : "url(#arrow-slate)"}
+            markerEnd={hasFailover ? "url(#arrow-steel)" : "url(#arrow-muted)"}
           >
             {hasFailover && (
               <animate attributeName="stroke-dashoffset" from="18" to="0" dur="1.2s" repeatCount="indefinite" />
@@ -285,13 +345,12 @@ export function SecurityFlowGraph({ taskState, agents }: Props) {
           <path
             d="M 524 162 C 578 162, 628 158, 628 96"
             fill="none"
-            stroke={hasFailover ? "#22D3EE" : "#334155"}
-            strokeWidth={hasFailover ? "2.5" : "1.5"}
+            stroke={hasFailover ? "#7CA3BE" : "#32322F"}
+            strokeWidth={hasFailover ? "2.25" : "1.5"}
             strokeDasharray="5 4"
-            markerEnd={hasFailover ? "url(#arrow-cyan)" : "url(#arrow-slate)"}
+            markerEnd={hasFailover ? "url(#arrow-steel)" : "url(#arrow-muted)"}
           />
 
-          {/* Main 5 Pipeline Nodes */}
           {nodes.map((node) => {
             const st = STATE_STYLE[node.state];
             return (
@@ -299,50 +358,65 @@ export function SecurityFlowGraph({ taskState, agents }: Props) {
                 <rect
                   width="148"
                   height="68"
-                  rx="10"
+                  rx="12"
                   fill={st.fill}
                   stroke={st.stroke}
-                  strokeWidth={node.state === "active" ? "2.5" : "1.75"}
+                  strokeWidth={node.state === "active" ? "2.25" : "1.5"}
                 >
                   {node.state === "active" && (
                     <animate attributeName="stroke-opacity" values="1;0.35;1" dur="1.1s" repeatCount="indefinite" />
                   )}
                 </rect>
-                <rect x="8" y="8" width="76" height="15" rx="4" fill={st.badgeBg} />
-                <text x="46" y="18.5" textAnchor="middle" fill={st.text} fontSize="8.5" fontFamily="monospace" fontWeight="bold">
+                <rect x="8" y="8" width="84" height="15" rx="5" fill={st.badgeBg} />
+                <text
+                  x="50"
+                  y="18.5"
+                  textAnchor="middle"
+                  fill={st.text}
+                  fontSize="8.5"
+                  fontFamily="monospace"
+                  fontWeight="bold"
+                >
                   {node.reason || st.label}
                 </text>
-                <text x="10" y="39" fill="#F8FAFC" fontSize="11.5" fontWeight="bold" fontFamily="sans-serif">
+                <text x="10" y="39" fill="#F5F4EF" fontSize="11.5" fontWeight="600" fontFamily="sans-serif">
                   {node.title.slice(0, 19)}
                 </text>
-                <text x="10" y="56" fill="#94A3B8" fontSize="9.5" fontFamily="monospace">
+                <text x="10" y="56" fill="#9E9D96" fontSize="9.5" fontFamily="monospace">
                   {node.sub}
                 </text>
                 {node.id === "plan" && planner?.status === "REVOKED" && (
-                  <line x1="6" y1="62" x2="142" y2="6" stroke="#EF4444" strokeWidth="2.5" />
+                  <line x1="6" y1="62" x2="142" y2="6" stroke="#E3746B" strokeWidth="2.5" />
                 )}
               </g>
             );
           })}
 
-          {/* Backup Worker Node */}
           <g transform="translate(376, 128)">
             <rect
               width="148"
               height="66"
-              rx="10"
+              rx="12"
               fill={backupStyle.fill}
               stroke={backupStyle.stroke}
-              strokeWidth={hasFailover || isPoisonPill ? "2.25" : "1.5"}
+              strokeWidth={hasFailover || isPoisonPill ? "2" : "1.5"}
             />
-            <rect x="8" y="8" width="112" height="15" rx="4" fill={backupStyle.badgeBg} />
-            <text x="64" y="18.5" textAnchor="middle" fill={backupStyle.text} fontSize="8.5" fontFamily="monospace" fontWeight="bold">
+            <rect x="8" y="8" width="114" height="15" rx="5" fill={backupStyle.badgeBg} />
+            <text
+              x="65"
+              y="18.5"
+              textAnchor="middle"
+              fill={backupStyle.text}
+              fontSize="8.5"
+              fontFamily="monospace"
+              fontWeight="bold"
+            >
               {isPoisonPill ? "ACTIVE (PROTECTED)" : hasFailover ? "FAILOVER ACTIVE ✓" : "BACKUP READY"}
             </text>
-            <text x="10" y="39" fill="#F8FAFC" fontSize="11.5" fontWeight="bold" fontFamily="sans-serif">
+            <text x="10" y="39" fill="#F5F4EF" fontSize="11.5" fontWeight="600" fontFamily="sans-serif">
               {backupHandle}
             </text>
-            <text x="10" y="55" fill="#94A3B8" fontSize="9.5" fontFamily="monospace">
+            <text x="10" y="55" fill="#9E9D96" fontSize="9.5" fontFamily="monospace">
               Self-Healing Standby
             </text>
           </g>

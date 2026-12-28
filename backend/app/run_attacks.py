@@ -12,6 +12,7 @@ from app.services.attacks import (
     simulate_fake_reviews_attack,
     simulate_impersonation_attack,
     simulate_manifest_rug_pull_attack,
+    simulate_policy_laundering_attack,
     simulate_scope_escalation_attack,
     simulate_sleeper_cascading_poison_attack,
 )
@@ -63,7 +64,8 @@ def run_cli(*, compare_off: bool = False) -> None:
             tampered = json.loads(bpath.read_text(encoding="utf-8"))
             tampered["audit_trail"][0]["reason"] = "TAMPERED_BYTE"
             ok_tampered, fail_checks = verify_evidence_bundle_dict(tampered)
-            print(f"Bundle Verify : VALID={ok_valid} ({len(checks)} checks passed)")
+            print(f"Bundle Verify : VALID={ok_valid} ({len(checks)}/5 checks passed)")
+            print(f"Verdict       : {bundle['liability_verdict']['status']} -> {bundle['liability_verdict']['summary']}")
             print(f"Tamper Check  : VALID={ok_tampered} -> {fail_checks[-1]}")
 
         if compare_off:
@@ -76,6 +78,7 @@ def run_cli(*, compare_off: bool = False) -> None:
                 simulate_scope_escalation_attack(db, defenses_enabled=False),
                 simulate_manifest_rug_pull_attack(db, defenses_enabled=False),
                 simulate_sleeper_cascading_poison_attack(db, defenses_enabled=False),
+                simulate_policy_laundering_attack(db, defenses_enabled=False),
             ]
             _print_attack_table(off_results)
 
@@ -88,6 +91,7 @@ def run_cli(*, compare_off: bool = False) -> None:
             simulate_scope_escalation_attack(db, defenses_enabled=True),
             simulate_manifest_rug_pull_attack(db, defenses_enabled=True),
             simulate_sleeper_cascading_poison_attack(db, defenses_enabled=True),
+            simulate_policy_laundering_attack(db, defenses_enabled=True),
         ]
         _print_attack_table(on_results)
         print()

@@ -1,6 +1,6 @@
-# VeriGuild v3 — Zero-Trust Runtime Security, Manifest Pinning & Forensic Control Plane
+# VeriGuild v4 — Zero-Trust Control Plane, Anti-Constraint-Laundering Policy Envelopes & Offline Forensic Flight Recorder
 
-A **Zero-Trust Runtime Security, Manifest Pinning & Forensic Control Plane for Cross-Owner AI Agent Networks (A2A v1.0 / MCP-Ready)**, using **Verifiable EdTech Curriculum Fact-Checking** as its high-integrity reference workload.
+A **Zero-Trust Runtime Security, Manifest Pinning, Anti-Constraint-Laundering & Forensic Flight Recorder Control Plane for Cross-Owner AI Agent Networks (A2A v1.0 / MCP-Ready)**, using **Verifiable EdTech Curriculum Fact-Checking** as its high-integrity reference workload.
 
 ## 3-Command Local Boot
 
@@ -14,7 +14,7 @@ A **Zero-Trust Runtime Security, Manifest Pinning & Forensic Control Plane for C
    cd backend; .\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000
    ```
    *(Works 100% offline deterministically by default. Optional: set `GEMINI_API_KEY` and `DEMO_MODE=false` in `.env` for live `gemini-2.5-flash` calls.)*
-3. **Run Standalone CLI 6-Attack Comparison & Offline Bundle Check:**
+3. **Run Standalone CLI 7-Attack Comparison & 5/5 Flight Recorder Check:**
    ```powershell
    cd backend; .\.venv\Scripts\python.exe -m app.run_attacks --compare-off
    ```
@@ -42,11 +42,11 @@ Demonstrate real cross-process Ed25519 signing and live HTTP SHA-256 manifest pi
 ## Operator Credentials (Local Demo Only)
 - Headers: `X-Operator-Token: veriguild-local-operator-token` and `X-Operator-Id: operator-alice` (pre-filled in the UI modal).
 
-## Verification & Forensic Bundle Commands
+## Verification & Offline Flight Recorder Commands
 - **Lint Backend:** `cd backend && .\.venv\Scripts\ruff.exe check .`
-- **Test Suite (44 tests):** `cd backend && .\.venv\Scripts\pytest.exe -v`
-- **Offline Zero-DB Bundle Verifier:** `cd backend && .\.venv\Scripts\python.exe -m app.verify_bundle <path_to_bundle.json>`
+- **Test Suite (52 tests):** `cd backend && .\.venv\Scripts\pytest.exe -v`
+- **Offline Zero-DB Flight Recorder Verifier (5/5 Checks):** `cd backend && .\.venv\Scripts\python.exe -m app.verify_bundle <path_to_bundle.json>`
 - **Frontend Checks:** `cd frontend && npm run lint && npm run typecheck && npm run build`
 
 ## Submission Document
-- [docs/SUBMISSION_ONE_PAGER.md](docs/SUBMISSION_ONE_PAGER.md) — OWASP Agentic Top 10 (2026) mapping, 6-attack ON/OFF benchmarks, cross-process HTTP rug-pull proof, scope boundaries, and honest AI hardening log.
+- [docs/SUBMISSION_ONE_PAGER.md](docs/SUBMISSION_ONE_PAGER.md) — OWASP Agentic Top 10 (2026) mapping, 7-attack ON/OFF benchmarks, cross-process HTTP rug-pull proof, Flight Recorder liability attribution, and honest AI hardening log.

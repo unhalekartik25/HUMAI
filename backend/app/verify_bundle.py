@@ -1,4 +1,4 @@
-"""Standalone zero-DB offline Forensic Evidence Bundle verifier.
+"""Standalone zero-DB offline Forensic Evidence Bundle & Flight Recorder verifier.
 
 Uses ZERO SQLite, SQLAlchemy, or FastAPI imports—only stdlib + PyNaCl.
 Executable via: python -m app.verify_bundle <path_to_bundle.json>
@@ -22,7 +22,7 @@ def _canonical_sha256(obj: object) -> str:
 
 
 def verify_evidence_bundle_dict(bundle: dict) -> tuple[bool, list[str]]:
-    """Independently verify Witness signature, hash chain, manifest pins, and delegation chain."""
+    """Independently verify Witness signature, hash chain, manifest pins, delegation chain, & Flight Recorder."""
     checks: list[str] = []
 
     try:
@@ -33,6 +33,8 @@ def verify_evidence_bundle_dict(bundle: dict) -> tuple[bool, list[str]]:
         agents = bundle["participating_agents"]
         delegation_chain = bundle["delegation_chain"]
         audit_trail = bundle["audit_trail"]
+        policy_envelope = bundle["policy_envelope"]
+        liability_verdict = bundle["liability_verdict"]
     except KeyError as exc:
         return False, [f"FAIL: Missing required bundle field {exc}"]
 
@@ -42,36 +44,36 @@ def verify_evidence_bundle_dict(bundle: dict) -> tuple[bool, list[str]]:
             _canonical_json(checkpoint).encode("utf-8"),
             bytes.fromhex(witness_sig),
         )
-        checks.append("PASS [1/4]: Witness Ed25519 signature verified.")
+        checks.append("PASS [1/5]: Witness Ed25519 signature verified.")
     except (BadSignatureError, ValueError):
-        return False, checks + ["FAIL [1/4]: witness_signature invalid (Witness Checkpoint tampered)."]
+        return False, checks + ["FAIL [1/5]: witness_signature invalid (Witness Checkpoint tampered)."]
 
     if (
         checkpoint.get("task_id") != task_summary.get("task_id")
         or checkpoint.get("final_state") != task_summary.get("final_state")
         or checkpoint.get("root_intent_hash") != task_summary.get("root_intent_hash")
     ):
-        return False, checks + ["FAIL [1/4]: task_summary diverges from signed witness_checkpoint."]
+        return False, checks + ["FAIL [1/5]: task_summary diverges from signed witness_checkpoint."]
 
     # 2. Verify SHA-256 hash-chained audit_trail
     expected_prev = "GENESIS"
     head_hash = "GENESIS"
     for row in audit_trail:
         if row.get("prev_hash") != expected_prev:
-            return False, checks + [f"FAIL [2/4]: Audit chain broken at prev_hash for id={row.get('id')}."]
+            return False, checks + [f"FAIL [2/5]: Audit chain broken at prev_hash for id={row.get('id')}."]
         raw = (
             f"{row['prev_hash']}|{row['created_at_iso']}|{row['actor_id']}|"
             f"{row['action']}|{row['reason']}|{row['metadata_json']}"
         )
         computed = hashlib.sha256(raw.encode("utf-8")).hexdigest()
         if computed != row.get("entry_hash"):
-            return False, checks + [f"FAIL [2/4]: Audit entry_hash mismatch (tampered row) at id={row.get('id')}."]
+            return False, checks + [f"FAIL [2/5]: Audit entry_hash mismatch (tampered row) at id={row.get('id')}."]
         expected_prev = computed
         head_hash = computed
 
     if len(audit_trail) != checkpoint.get("audit_entry_count") or head_hash != checkpoint.get("audit_head_hash"):
-        return False, checks + ["FAIL [2/4]: Audit trail count or head_hash mismatches witness_checkpoint."]
-    checks.append(f"PASS [2/4]: Audit hash chain verified ({len(audit_trail)} entries, head={head_hash[:12]}...).")
+        return False, checks + ["FAIL [2/5]: Audit trail count or head_hash mismatches witness_checkpoint."]
+    checks.append(f"PASS [2/5]: Audit hash chain verified ({len(audit_trail)} entries, head={head_hash[:12]}...).")
 
     # 3. Verify A2A Agent Card SHA-256 Manifest Pinning
     pin_map: dict[str, str] = {}
@@ -80,32 +82,32 @@ def verify_evidence_bundle_dict(bundle: dict) -> tuple[bool, list[str]]:
         computed_pin = _canonical_sha256(a.get("agent_card", {}))
         if computed_pin != a.get("pinned_manifest_hash"):
             return False, checks + [
-                f"FAIL [3/4]: Manifest pin mismatch on agent '{a.get('handle')}' (agent_card tampered)."
+                f"FAIL [3/5]: Manifest pin mismatch on agent '{a.get('handle')}' (agent_card tampered)."
             ]
         pin_map[a["agent_id"]] = a["pinned_manifest_hash"]
         agent_pubs[a["agent_id"]] = a["public_key_hex"]
 
     if _canonical_sha256(pin_map) != checkpoint.get("manifest_pins_hash"):
-        return False, checks + ["FAIL [3/4]: manifest_pins_hash mismatches witness_checkpoint."]
-    checks.append(f"PASS [3/4]: All {len(agents)} A2A Agent Card manifest pins verified.")
+        return False, checks + ["FAIL [3/5]: manifest_pins_hash mismatches witness_checkpoint."]
+    checks.append(f"PASS [3/5]: All {len(agents)} A2A Agent Card manifest pins verified.")
 
     # 4. Verify Delegation Chain (signatures, root_intent_hash, parent links, monotonic attenuation)
     if _canonical_sha256(delegation_chain) != checkpoint.get("delegation_chain_hash"):
-        return False, checks + ["FAIL [4/4]: delegation_chain_hash mismatches witness_checkpoint."]
+        return False, checks + ["FAIL [4/5]: delegation_chain_hash mismatches witness_checkpoint."]
 
     by_id = {t["ticket_id"]: t for t in delegation_chain}
     for t in delegation_chain:
         if t.get("root_intent_hash") != task_summary.get("root_intent_hash"):
-            return False, checks + [f"FAIL [4/4]: Ticket '{t['ticket_id'][:8]}' root_intent_hash mismatch."]
+            return False, checks + [f"FAIL [4/5]: Ticket '{t['ticket_id'][:8]}' root_intent_hash mismatch."]
         parent_id = t.get("parent_ticket_id")
         if parent_id is not None:
             parent = by_id.get(parent_id)
             if parent is None:
-                return False, checks + [f"FAIL [4/4]: Missing parent ticket '{parent_id}'."]
+                return False, checks + [f"FAIL [4/5]: Missing parent ticket '{parent_id}'."]
             if t["depth"] != parent["depth"] + 1:
-                return False, checks + [f"FAIL [4/4]: Invalid depth on ticket '{t['ticket_id'][:8]}'."]
+                return False, checks + [f"FAIL [4/5]: Invalid depth on ticket '{t['ticket_id'][:8]}'."]
             if not (set(t["allowed_scopes"]) < set(parent["allowed_scopes"])):
-                return False, checks + [f"FAIL [4/4]: Scope attenuation violated on '{t['ticket_id'][:8]}'."]
+                return False, checks + [f"FAIL [4/5]: Scope attenuation violated on '{t['ticket_id'][:8]}'."]
 
         issuer_id = t["issuer_id"]
         is_root_operator = t["depth"] == 0 and parent_id is None and issuer_id not in agent_pubs
@@ -119,9 +121,25 @@ def verify_evidence_bundle_dict(bundle: dict) -> tuple[bool, list[str]]:
         try:
             VerifyKey(bytes.fromhex(pub_hex)).verify(msg, bytes.fromhex(t["signature_hex"]))
         except (BadSignatureError, ValueError):
-            return False, checks + [f"FAIL [4/4]: Invalid Ed25519 signature on ticket '{t['ticket_id'][:8]}'."]
+            return False, checks + [f"FAIL [4/5]: Invalid Ed25519 signature on ticket '{t['ticket_id'][:8]}'."]
 
-    checks.append(f"PASS [4/4]: Delegation chain verified ({len(delegation_chain)} ticket(s), attenuated & intent-bound).")
+    checks.append(f"PASS [4/5]: Delegation chain verified ({len(delegation_chain)} ticket(s), attenuated & intent-bound).")
+
+    # 5. Verify Policy Envelope & Black-Box Flight Recorder Liability Verdict Integrity
+    env_hash = _canonical_sha256(policy_envelope.get("invariants", {}))
+    if env_hash != policy_envelope.get("policy_envelope_hash"):
+        return False, checks + ["FAIL [5/5]: policy_envelope.invariants hash mismatches policy_envelope_hash."]
+    if env_hash != checkpoint.get("policy_envelope_hash"):
+        return False, checks + ["FAIL [5/5]: policy_envelope_hash mismatches witness_checkpoint."]
+    for t in delegation_chain:
+        if t.get("policy_envelope_hash") != env_hash:
+            return False, checks + [
+                f"FAIL [5/5]: Ticket '{t['ticket_id'][:8]}' policy_envelope_hash downgraded/mismatched."
+            ]
+    if _canonical_sha256(liability_verdict) != checkpoint.get("liability_verdict_hash"):
+        return False, checks + ["FAIL [5/5]: liability_verdict hash mismatches witness_checkpoint (tampered)."]
+
+    checks.append("PASS [5/5]: Policy envelope & Flight Recorder liability verdict verified.")
     return True, checks
 
 
@@ -144,6 +162,17 @@ def main() -> int:
     valid, report = verify_evidence_bundle_dict(data)
     for line in report:
         print(line)
+
+    lv = data.get("liability_verdict", {})
+    print("\n+--- FLIGHT RECORDER LIABILITY VERDICT -----------------------+")
+    print(f"| Status              : {lv.get('status')}")
+    print(f"| Faulty Agent        : {lv.get('faulty_agent_id')}")
+    print(f"| Faulty Owner        : {lv.get('faulty_owner_id')}")
+    print(f"| Faulty Hop          : {lv.get('faulty_hop')}")
+    print(f"| Violation Code      : {lv.get('violation_code')}")
+    print(f"| Violated Invariants : {lv.get('violated_invariants')}")
+    print(f"| Summary             : {lv.get('summary')}")
+    print("+------------------------------------------------------------+")
     print("\nRESULT:", "VALID" if valid else "TAMPERED")
     return 0 if valid else 1
 

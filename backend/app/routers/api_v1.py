@@ -42,10 +42,11 @@ from app.services.attacks import (
     simulate_fake_reviews_attack,
     simulate_impersonation_attack,
     simulate_manifest_rug_pull_attack,
+    simulate_policy_laundering_attack,
     simulate_scope_escalation_attack,
     simulate_sleeper_cascading_poison_attack,
 )
-from app.services.audit import build_evidence_bundle
+from app.services.audit import build_evidence_bundle, derive_liability_verdict
 from app.services.canary import run_canary_probe
 from app.services.crypto_auth import (
     get_client_ip,
@@ -105,6 +106,7 @@ def _run_task_bg(
     use_demo_fallback: bool,
     simulate_rogue_worker: bool,
     simulate_poison_pill: bool,
+    simulate_policy_laundering: bool,
     step_delay_ms: int,
     client_ip: str,
 ) -> None:
@@ -116,6 +118,7 @@ def _run_task_bg(
             use_demo_fallback=use_demo_fallback,
             simulate_rogue_worker=simulate_rogue_worker,
             simulate_poison_pill=simulate_poison_pill,
+            simulate_policy_laundering=simulate_policy_laundering,
             step_delay_ms=step_delay_ms,
             client_ip=client_ip,
         )
@@ -550,6 +553,7 @@ def start_task_async(
         source_pack_id=payload.source_pack_id,
         auto_failover=payload.auto_failover,
         max_failovers=payload.max_failovers,
+        policy_invariants=payload.policy_invariants,
         operator_id=operator_id,
         client_ip=ip,
     )
@@ -560,12 +564,18 @@ def start_task_async(
             payload.use_demo_fallback,
             payload.simulate_rogue_worker,
             payload.simulate_poison_pill,
+            payload.simulate_policy_laundering,
             payload.step_delay_ms,
             ip,
         ),
         daemon=True,
     ).start()
-    return {"task_id": task.id, "status": task.status, "root_intent_hash": task.root_intent_hash}
+    return {
+        "task_id": task.id,
+        "status": task.status,
+        "root_intent_hash": task.root_intent_hash,
+        "policy_envelope_hash": task.policy_envelope_hash,
+    }
 
 
 @router.post("/tasks/run", response_model=dict, tags=["tasks"])
@@ -583,6 +593,7 @@ def run_task_sync(
         source_pack_id=payload.source_pack_id,
         auto_failover=payload.auto_failover,
         max_failovers=payload.max_failovers,
+        policy_invariants=payload.policy_invariants,
         operator_id=operator_id,
         client_ip=ip,
     )
@@ -592,6 +603,7 @@ def run_task_sync(
         use_demo_fallback=payload.use_demo_fallback,
         simulate_rogue_worker=payload.simulate_rogue_worker,
         simulate_poison_pill=payload.simulate_poison_pill,
+        simulate_policy_laundering=payload.simulate_policy_laundering,
         step_delay_ms=payload.step_delay_ms,
         client_ip=ip,
     )
@@ -628,6 +640,8 @@ def get_task_status(task_id: str, db: Session = Depends(get_db)) -> dict:
             "created_at": task.created_at,
             "updated_at": task.updated_at,
         },
+        "policy_envelope": json.loads(task.policy_envelope_json) if task.policy_envelope_json and task.policy_envelope_json != "{}" else None,
+        "liability_verdict": derive_liability_verdict(db, task=task),
         "discovery_receipts": [
             {
                 "id": r.id,
@@ -646,6 +660,7 @@ def get_task_status(task_id: str, db: Session = Depends(get_db)) -> dict:
                 "parent_ticket_id": t.parent_ticket_id,
                 "depth": t.depth,
                 "root_intent_hash": t.root_intent_hash,
+                "policy_envelope_hash": t.policy_envelope_hash,
                 "issuer_id": t.issuer_id,
                 "assignee_id": t.assignee_id,
                 "allowed_scope": t.allowed_scope,
@@ -749,13 +764,14 @@ def run_attack(
         "scope-escalation",
         "manifest-rug-pull",
         "sleeper-cascading-poison",
+        "policy-laundering",
     ],
     request: Request,
     payload: AttackTriggerRequest | None = None,
     _operator_id: str = Depends(require_operator),
     db: Session = Depends(get_db),
 ) -> AttackResultResponse:
-    """Run one of the 6 adversarial attacks with Defenses ON or OFF."""
+    """Run one of the 7 adversarial attacks with Defenses ON or OFF."""
     defenses = payload.defenses_enabled if payload is not None else True
     ip = get_client_ip(request)
     dispatch = {
@@ -765,6 +781,7 @@ def run_attack(
         "scope-escalation": simulate_scope_escalation_attack,
         "manifest-rug-pull": simulate_manifest_rug_pull_attack,
         "sleeper-cascading-poison": simulate_sleeper_cascading_poison_attack,
+        "policy-laundering": simulate_policy_laundering_attack,
     }
     res = dispatch[attack_type](db, defenses_enabled=defenses, client_ip=ip)
     return AttackResultResponse(**res)

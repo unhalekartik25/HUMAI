@@ -82,6 +82,9 @@ class Task(Base):
     prompt: Mapped[str] = mapped_column(Text, nullable=False)
     root_intent_hash: Mapped[str] = mapped_column(CHAR(64), nullable=False, default="")
     root_ticket_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    policy_invariants_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    policy_envelope_hash: Mapped[str] = mapped_column(CHAR(64), nullable=False, default="")
+    policy_envelope_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
     requester_agent_id: Mapped[str] = mapped_column(
         String(36), ForeignKey("agents.id", ondelete="RESTRICT"), nullable=False
     )
@@ -135,6 +138,7 @@ class DelegationTicket(Base):
     )
     depth: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     root_intent_hash: Mapped[str] = mapped_column(CHAR(64), nullable=False, default="")
+    policy_envelope_hash: Mapped[str] = mapped_column(CHAR(64), nullable=False, default="")
     issuer_id: Mapped[str] = mapped_column(String(64), nullable=False)
     assignee_id: Mapped[str] = mapped_column(
         String(36), ForeignKey("agents.id", ondelete="CASCADE"), nullable=False

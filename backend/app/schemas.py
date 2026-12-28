@@ -81,6 +81,8 @@ class TaskRunRequest(BaseModel):
     max_failovers: int = Field(default=1, ge=0, le=3)
     simulate_rogue_worker: bool = False
     simulate_poison_pill: bool = False
+    simulate_policy_laundering: bool = False
+    policy_invariants: dict[str, Any] | None = None
     use_demo_fallback: bool = False
     step_delay_ms: int = Field(default=0, ge=0, le=5000)
 

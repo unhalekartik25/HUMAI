@@ -52,6 +52,7 @@ def mint_root_intent_ticket(
         parent_ticket_id=None,
         depth=0,
         root_intent_hash=task.root_intent_hash,
+        policy_envelope_hash=task.policy_envelope_hash,
         issuer_id=operator_id,
         assignee_id=planner.id,
         allowed_scope="plan",
@@ -129,10 +130,12 @@ def mint_attenuated_child_ticket(
         depth = parent_ticket.depth + 1
         parent_id: str | None = parent_ticket.id
         intent_hash = expected_intent
+        policy_hash = parent_ticket.policy_envelope_hash
     else:
         depth = 0
         parent_id = None
         intent_hash = root_intent_hash or ""
+        policy_hash = ""
 
     ticket_id = str(uuid.uuid4())
     sorted_scopes = sorted(allowed_scopes)
@@ -154,6 +157,7 @@ def mint_attenuated_child_ticket(
         parent_ticket_id=parent_id,
         depth=depth,
         root_intent_hash=intent_hash,
+        policy_envelope_hash=policy_hash,
         issuer_id=issuer.id,
         assignee_id=assignee.id,
         allowed_scope=sorted_scopes[0],
